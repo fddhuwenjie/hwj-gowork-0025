@@ -438,7 +438,7 @@ func (s *Service) QueryAvailableCostumes(showID, size, role string) ([]*model.Co
 
 	var result []*model.Costume
 	for _, c := range s.store.Costumes {
-		if c.Status != model.StatusAvailable && c.Status != model.StatusRewash {
+		if c.Status != model.StatusAvailable {
 			continue
 		}
 		if c.ActiveDamageID != "" {
