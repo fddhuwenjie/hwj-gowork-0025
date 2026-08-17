@@ -277,7 +277,6 @@ func (s *Service) ProcessBatchWashing(batchID string) error {
 	}
 	for _, i := range pending {
 		b.Items[i].Status = model.ItemWashing
-		s.store.Costumes[b.Items[i].CostumeID].Status = model.StatusWashing
 	}
 	b.Status = model.BatchInProgress
 	return nil
