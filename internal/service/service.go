@@ -322,14 +322,17 @@ func (s *Service) InspectBatch(batchID string, results map[string]bool) error {
 		}
 		expected[costumeID] = idx
 	}
+	if len(results) != len(expected) {
+		return ErrInvalidResult
+	}
 	for costumeID := range results {
 		if _, ok := expected[costumeID]; !ok {
 			return ErrInvalidResult
 		}
 	}
 
-	for costumeID, pass := range results {
-		idx := expected[costumeID]
+	for costumeID, idx := range expected {
+		pass := results[costumeID]
 		item := &b.Items[idx]
 		c := s.store.Costumes[costumeID]
 		if pass {
@@ -349,9 +352,6 @@ func (s *Service) InspectBatch(batchID string, results map[string]bool) error {
 			latestIdx[costumeID] = len(b.Items) - 1
 			c.Status = model.StatusRewash
 		}
-	}
-	if len(results) != len(expected) {
-		return ErrInvalidResult
 	}
 
 	allPassed := true
