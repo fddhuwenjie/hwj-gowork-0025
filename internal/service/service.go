@@ -350,6 +350,7 @@ func (s *Service) InspectBatch(batchID string, results map[string]bool) error {
 			}
 			b.Items = append(b.Items, newItem)
 			latestIdx[costumeID] = len(b.Items) - 1
+			c.PriorStatus = c.Status
 			c.Status = model.StatusRewash
 		}
 	}
