@@ -281,6 +281,74 @@ func TestReinspectionRequiresAnotherWash(t *testing.T) {
 	}
 }
 
+// TestCrossRoundBatchCompletesReleasesAllMembers 覆盖跨轮次复检的释放一致性：
+// 同批两件服装，第一次复检一件合格、一件返洗；返洗服装下一轮合格后整批结束，
+// 此时先前合格的那件也必须一并释放为可领用并清空批次占用。
+func TestCrossRoundBatchCompletesReleasesAllMembers(t *testing.T) {
+	svc := setupService()
+	show := createTestShow(t, svc, "跨轮次复检", time.Now(), time.Now().Add(time.Hour))
+	c1 := createTestCostume(t, svc, "服装甲", "M", "角色", "棉", "水洗")
+	c2 := createTestCostume(t, svc, "服装乙", "M", "角色", "棉", "水洗")
+	for _, costume := range []*model.Costume{c1, c2} {
+		loan, _ := svc.LoanCostume(costume.ID, show.ID)
+		_, _ = svc.ReturnCostume(loan.ID, "")
+	}
+	batch, _ := svc.CreateWashBatch("棉", "水洗")
+	_ = svc.AddCostumeToBatch(batch.ID, c1.ID)
+	_ = svc.AddCostumeToBatch(batch.ID, c2.ID)
+	_ = svc.ProcessBatchWashing(batch.ID)
+
+	// 第一次复检：c1 合格，c2 不合格需返洗。
+	if err := svc.InspectBatch(batch.ID, map[string]bool{c1.ID: true, c2.ID: false}); err != nil {
+		t.Fatalf("round1 InspectBatch failed: %v", err)
+	}
+	// 返洗期间 c1 仍保留在批次中。
+	passedEarly, _ := svc.GetCostume(c1.ID)
+	if passedEarly.Status != model.StatusWashing || passedEarly.CurrentBatchID != batch.ID {
+		t.Fatalf("early-passed costume escaped batch during rewash: %+v", passedEarly)
+	}
+
+	// 返洗轮次：再次清洗并复检合格，整批完成。
+	if err := svc.ProcessBatchWashing(batch.ID); err != nil {
+		t.Fatalf("rewash ProcessBatchWashing failed: %v", err)
+	}
+	if err := svc.InspectBatch(batch.ID, map[string]bool{c2.ID: true}); err != nil {
+		t.Fatalf("round2 InspectBatch failed: %v", err)
+	}
+
+	// 整批完成：两件服装都必须一并释放。
+	gotBatch := func() model.BatchStatus {
+		t.Helper()
+		b, ok := svc.store.Batches[batch.ID]
+		if !ok {
+			t.Fatalf("batch missing")
+		}
+		return b.Status
+	}()
+	if gotBatch != model.BatchCompleted {
+		t.Fatalf("batch status = %s, want completed", gotBatch)
+	}
+	for _, costume := range []*model.Costume{c1, c2} {
+		got, _ := svc.GetCostume(costume.ID)
+		if got.Status != model.StatusAvailable || got.CurrentBatchID != "" || got.PriorStatus != "" {
+			t.Fatalf("costume %s not released together at batch completion: %+v", costume.ID, got)
+		}
+	}
+
+	// 释放后两件都应能被查询为可领用。
+	available, err := svc.QueryAvailableCostumes(show.ID, "M", "角色")
+	if err != nil {
+		t.Fatalf("QueryAvailableCostumes failed: %v", err)
+	}
+	ids := map[string]bool{}
+	for _, c := range available {
+		ids[c.ID] = true
+	}
+	if !ids[c1.ID] || !ids[c2.ID] {
+		t.Fatalf("released costumes not both available: %+v", available)
+	}
+}
+
 func TestBatchMembershipFreezesWhenWashingStarts(t *testing.T) {
 	svc := setupService()
 	show := createTestShow(t, svc, "批次冻结", time.Now(), time.Now().Add(time.Hour))

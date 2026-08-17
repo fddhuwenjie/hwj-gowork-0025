@@ -362,7 +362,10 @@ func (s *Service) InspectBatch(batchID string, results map[string]bool) error {
 		}
 	}
 	if allPassed {
-		for costumeID := range expected {
+		// 整批通过后统一释放全部成员。必须遍历 latestIdx（批次内每件服装的最新轮次），
+		// 而非 expected（仅本轮待检服装）。跨轮次复检时，先前轮次已通过的服装不在 expected 中，
+		// 但仍在批次里并占用 CurrentBatchID/状态，若漏掉它们就会出现“整批完成但部分服装仍显示洗护中”的不一致。
+		for costumeID := range latestIdx {
 			if c, ok := s.store.Costumes[costumeID]; ok {
 				if c.CurrentBatchID == batchID {
 					c.CurrentBatchID = ""
