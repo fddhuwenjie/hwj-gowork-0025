@@ -362,7 +362,7 @@ func (s *Service) InspectBatch(batchID string, results map[string]bool) error {
 		}
 	}
 	if allPassed {
-		for costumeID := range expected {
+		for costumeID := range latestIdx {
 			if c, ok := s.store.Costumes[costumeID]; ok {
 				if c.CurrentBatchID == batchID {
 					c.CurrentBatchID = ""
