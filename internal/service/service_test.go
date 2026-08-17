@@ -411,3 +411,66 @@ func TestQueryAvailableCostumesFilter(t *testing.T) {
 		t.Fatalf("king available = %+v, want only c2", availableKing)
 	}
 }
+
+// TestAvailableQueryExcludesActiveWashStates 锁定：处于洗护流转中间状态
+// （pending_wash、washing、rewash）的服装不得进入发放清单，其中 rewash 是
+// 复检不合格后仍在返洗、并占着洗护批次的状态——修复前它会被误报为可领用。
+func TestAvailableQueryExcludesActiveWashStates(t *testing.T) {
+	svc := setupService()
+	sh := createTestShow(t, svc, "下一场", time.Now().Add(time.Hour), time.Now().Add(2*time.Hour))
+
+	// 同尺码同角色，确保仅按状态过滤而非属性过滤。
+	available := createTestCostume(t, svc, "可领用服装", "M", "王子", "丝绸", "干洗")
+	pending := createTestCostume(t, svc, "待洗护服装", "M", "王子", "丝绸", "干洗")
+	washing := createTestCostume(t, svc, "洗护中服装", "M", "王子", "丝绸", "干洗")
+	rewash := createTestCostume(t, svc, "返洗服装", "M", "王子", "丝绸", "干洗")
+
+	// pending：归还后未入批次。
+	loanPending, _ := svc.LoanCostume(pending.ID, sh.ID)
+	_, _ = svc.ReturnCostume(loanPending.ID, "")
+	if got, _ := svc.GetCostume(pending.ID); got.Status != model.StatusPendingWash {
+		t.Fatalf("pending setup: status = %s", got.Status)
+	}
+
+	// washing：归还入批次并已清洗，尚未复检。
+	loanWashing, _ := svc.LoanCostume(washing.ID, sh.ID)
+	_, _ = svc.ReturnCostume(loanWashing.ID, "")
+	batchWash, _ := svc.CreateWashBatch("丝绸", "干洗")
+	_ = svc.AddCostumeToBatch(batchWash.ID, washing.ID)
+	_ = svc.ProcessBatchWashing(batchWash.ID)
+	if got, _ := svc.GetCostume(washing.ID); got.Status != model.StatusWashing || got.CurrentBatchID != batchWash.ID {
+		t.Fatalf("washing setup: status = %s, batch = %s", got.Status, got.CurrentBatchID)
+	}
+
+	// rewash：归还入批次、清洗后复检不合格，仍占着批次，正在返洗。
+	loanRewash, _ := svc.LoanCostume(rewash.ID, sh.ID)
+	_, _ = svc.ReturnCostume(loanRewash.ID, "")
+	batchRewash, _ := svc.CreateWashBatch("丝绸", "干洗")
+	_ = svc.AddCostumeToBatch(batchRewash.ID, rewash.ID)
+	_ = svc.ProcessBatchWashing(batchRewash.ID)
+	if err := svc.InspectBatch(batchRewash.ID, map[string]bool{rewash.ID: false}); err != nil {
+		t.Fatalf("InspectBatch failed: %v", err)
+	}
+	gotRewash, _ := svc.GetCostume(rewash.ID)
+	if gotRewash.Status != model.StatusRewash || gotRewash.CurrentBatchID != batchRewash.ID {
+		t.Fatalf("rewash setup: status = %s, batch = %s, want rewash still occupying batch", gotRewash.Status, gotRewash.CurrentBatchID)
+	}
+
+	// 按下一场的尺码和角色查询：只有 available 应出现。
+	list, err := svc.QueryAvailableCostumes(sh.ID, "M", "王子")
+	if err != nil {
+		t.Fatalf("QueryAvailableCostumes failed: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != available.ID {
+		ids := make([]string, 0, len(list))
+		for _, c := range list {
+			ids = append(ids, c.ID)
+		}
+		t.Fatalf("available list = %v, want only [%s]; rewash/washing/pending must be excluded", ids, available.ID)
+	}
+
+	// 返洗完成前尝试发放该服装也必须失败，确认查询结果与发放门禁一致。
+	if _, err := svc.LoanCostume(rewash.ID, sh.ID); err != ErrInvalidState {
+		t.Fatalf("loan rewash costume error = %v, want ErrInvalidState", err)
+	}
+}

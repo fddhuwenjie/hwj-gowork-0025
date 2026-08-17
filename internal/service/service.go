@@ -438,7 +438,10 @@ func (s *Service) QueryAvailableCostumes(showID, size, role string) ([]*model.Co
 
 	var result []*model.Costume
 	for _, c := range s.store.Costumes {
-		if c.Status != model.StatusAvailable && c.Status != model.StatusRewash {
+		// 只有 available 才可领用。rewash/washing/pending_wash 均为洗护流转中的
+		// 中间状态：复检不合格进入返洗的服装仍占着洗护批次，必须完成返洗轮次并
+		// 复检合格后才能重新发放，故不得进入发放清单。
+		if c.Status != model.StatusAvailable {
 			continue
 		}
 		if c.ActiveDamageID != "" {
