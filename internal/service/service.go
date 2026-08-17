@@ -322,6 +322,12 @@ func (s *Service) InspectBatch(batchID string, results map[string]bool) error {
 		}
 		expected[costumeID] = idx
 	}
+	// 复检必须一次提交当前轮次全部待检服装的结果：漏项（结果数量不足）或
+	// 未知/已结算编号都会整体失败。这两类校验必须在改动任何状态之前完成，确保
+	// 失败的复检不会留下部分更新，也不会让某件服装提前变为合格或进入返洗。
+	if len(results) != len(expected) {
+		return ErrInvalidResult
+	}
 	for costumeID := range results {
 		if _, ok := expected[costumeID]; !ok {
 			return ErrInvalidResult
@@ -349,9 +355,6 @@ func (s *Service) InspectBatch(batchID string, results map[string]bool) error {
 			latestIdx[costumeID] = len(b.Items) - 1
 			c.Status = model.StatusRewash
 		}
-	}
-	if len(results) != len(expected) {
-		return ErrInvalidResult
 	}
 
 	allPassed := true

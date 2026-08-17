@@ -223,6 +223,72 @@ func TestInspectRequiresCompleteKnownResultsAndKeepsState(t *testing.T) {
 	if len(history) != 1 || history[0].Status != model.ItemWashing {
 		t.Fatalf("failed inspection changed history: %+v", history)
 	}
+
+	// 之前的失败复检不应破坏批次状态：补齐完整结果后仍能正常通过。
+	if err := svc.InspectBatch(batch.ID, map[string]bool{c1.ID: true, c2.ID: true}); err != nil {
+		t.Fatalf("complete inspect after failed attempts error = %v", err)
+	}
+	for _, costume := range []*model.Costume{c1, c2} {
+		got, _ := svc.GetCostume(costume.ID)
+		if got.Status != model.StatusAvailable || got.CurrentBatchID != "" {
+			t.Fatalf("after complete inspect, costume %s = %+v, want available", costume.ID, got)
+		}
+	}
+	history, _ = svc.GetCostumeWashHistory(c1.ID)
+	if len(history) != 1 || history[0].Status != model.ItemPassed {
+		t.Fatalf("after complete inspect, history = %+v, want single passed record", history)
+	}
+}
+
+// TestInspectPartialFailureLeavesNoPartialUpdate 复现用户反馈：同一批次两件服装，
+// 只提交一件复检结果时接口返回无效，但失败的那次复检绝不能让已填的那件提前合格，
+// 也不能为不合格结果提前创建返洗轮次，否则后续补齐会撞上状态错误。
+func TestInspectPartialFailureLeavesNoPartialUpdate(t *testing.T) {
+	svc := setupService()
+	show := createTestShow(t, svc, "部分更新回归", time.Now(), time.Now().Add(time.Hour))
+	c1 := createTestCostume(t, svc, "服装甲", "M", "角色", "棉", "水洗")
+	c2 := createTestCostume(t, svc, "服装乙", "M", "角色", "棉", "水洗")
+	for _, costume := range []*model.Costume{c1, c2} {
+		loan, _ := svc.LoanCostume(costume.ID, show.ID)
+		_, _ = svc.ReturnCostume(loan.ID, "")
+	}
+	batch, _ := svc.CreateWashBatch("棉", "水洗")
+	_ = svc.AddCostumeToBatch(batch.ID, c1.ID)
+	_ = svc.AddCostumeToBatch(batch.ID, c2.ID)
+	_ = svc.ProcessBatchWashing(batch.ID)
+
+	// 只提交一件合格结果（漏填另一件）：必须整体失败，且 c1 不能提前合格。
+	if err := svc.InspectBatch(batch.ID, map[string]bool{c1.ID: true}); err != ErrInvalidResult {
+		t.Fatalf("partial pass error = %v, want ErrInvalidResult", err)
+	}
+	if got, _ := svc.GetCostume(c1.ID); got.Status != model.StatusWashing {
+		t.Fatalf("partial pass leaked state: c1 status = %s, want washing", got.Status)
+	}
+	if history, _ := svc.GetCostumeWashHistory(c1.ID); len(history) != 1 || history[0].Status != model.ItemWashing {
+		t.Fatalf("partial pass leaked history: %+v", history)
+	}
+
+	// 只提交一件不合格结果（漏填另一件）：必须整体失败，且不能提前创建返洗轮次。
+	if err := svc.InspectBatch(batch.ID, map[string]bool{c2.ID: false}); err != ErrInvalidResult {
+		t.Fatalf("partial fail error = %v, want ErrInvalidResult", err)
+	}
+	if got, _ := svc.GetCostume(c2.ID); got.Status != model.StatusWashing {
+		t.Fatalf("partial fail leaked state: c2 status = %s, want washing", got.Status)
+	}
+	if history, _ := svc.GetCostumeWashHistory(c2.ID); len(history) != 1 || history[0].Status != model.ItemWashing {
+		t.Fatalf("partial fail leaked history: %+v", history)
+	}
+
+	// 补齐完整结果后不应再遇到状态错误，批次能正常完成。
+	if err := svc.InspectBatch(batch.ID, map[string]bool{c1.ID: true, c2.ID: true}); err != nil {
+		t.Fatalf("complete inspect error = %v", err)
+	}
+	for _, costume := range []*model.Costume{c1, c2} {
+		got, _ := svc.GetCostume(costume.ID)
+		if got.Status != model.StatusAvailable || got.CurrentBatchID != "" {
+			t.Fatalf("after complete inspect, costume %s = %+v, want available", costume.ID, got)
+		}
+	}
 }
 
 func TestMixedReinspectionAndCancelRestoreAllCostumes(t *testing.T) {
